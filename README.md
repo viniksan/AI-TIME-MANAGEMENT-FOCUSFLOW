@@ -43,6 +43,16 @@ The app uses SQLite by default and creates `time_management.db` in the project d
 
 Copy `.env.example` to `.env.local` to configure the API URL, a strong `JWT_SECRET_KEY`, or optional Gmail SMTP notifications. Gmail uses a server-side Gmail App Password. In-app notifications work without Gmail.
 
+## Deploy
+
+The web frontend and API are separate services:
+
+1. Deploy this repository's FastAPI service on Render. Use build command `pip install -r requirements.txt` and start command `uvicorn backend.main:app --host 0.0.0.0 --port $PORT`.
+2. Attach a managed PostgreSQL database to the API. Set `DATABASE_URL` to its connection URL and set `JWT_SECRET_KEY` to a long random value.
+3. Set the API's `CORS_ORIGINS` to the exact Vercel site origin, for example `https://your-site.vercel.app`.
+4. In Vercel, import this GitHub repository and set `NEXT_PUBLIC_API_URL` to the deployed API URL, for example `https://your-api.onrender.com`.
+5. Redeploy the Vercel project after saving the environment variable.
+
 ## Productivity model
 
 The API loads `ml/models/productivity_model.joblib` when present. Its training source and dataset are under `ml/`.

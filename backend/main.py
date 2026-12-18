@@ -10,6 +10,9 @@ import joblib
 import pandas as pd
 from dotenv import load_dotenv
 
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+load_dotenv(PROJECT_ROOT / ".env.local")
+
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -43,9 +46,6 @@ from .schemas import (
     UserResponse,
 )
 
-load_dotenv(Path(__file__).resolve().parent.parent / ".env.local")
-
-
 @asynccontextmanager
 async def lifespan(application: FastAPI):
     reminder_worker = asyncio.create_task(run_gmail_reminder_worker())
@@ -61,9 +61,17 @@ async def lifespan(application: FastAPI):
 
 app = FastAPI(title="FocusFlow Time Management API", version="1.0.0", lifespan=lifespan)
 bearer_scheme = HTTPBearer(auto_error=False)
+allowed_origins = [
+    origin.strip().rstrip("/")
+    for origin in os.getenv(
+        "CORS_ORIGINS",
+        "http://localhost:3000,http://127.0.0.1:3000",
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=allowed_origins,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -81,10 +89,7 @@ if str(engine.url).startswith("sqlite"):
         if "reminder_sent_at" not in columns:
             connection.execute(text("ALTER TABLE tasks ADD COLUMN reminder_sent_at DATETIME"))
 
-MODEL_PATH = Path(__file__).resolve().parent.parent / "ml" / "models" / "productivity_model.joblib"
-ml_model = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
-
-MODEL_PATH = Path(__file__).resolve().parent.parent / "ml" / "models" / "productivity_model.joblib"
+MODEL_PATH = PROJECT_ROOT / "ml" / "models" / "productivity_model.joblib"
 ml_model = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
 
 

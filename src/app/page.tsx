@@ -108,7 +108,10 @@ function AuthScreen({ mode, setMode, onAuthenticated }: {
         onAuthenticated(data.access_token, data.user);
       }
     } catch (error) {
-      setToast({ type: "error", text: error instanceof Error ? error.message : "Unable to continue" });
+      const message = error instanceof TypeError && process.env.NODE_ENV === "production"
+        ? "Cannot connect to the API. Deploy the FastAPI backend and set NEXT_PUBLIC_API_URL in Vercel."
+        : error instanceof Error ? error.message : "Unable to continue";
+      setToast({ type: "error", text: message });
     } finally {
       setBusy(false);
     }
