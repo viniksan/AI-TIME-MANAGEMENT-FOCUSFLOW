@@ -1,0 +1,19 @@
+{
+    "model": "Random Forest Classifier",
+    "target": "productivity_level",
+    "accuracy": 0.59,
+    "training_records": 400,
+    "testing_records": 100,
+    "features": [
+        "user_role",
+        "department",
+        "work_start_hour",
+        "work_end_hour",
+        "preferred_focus_period",
+        "daily_work_capacity_hours",
+        "task_type",
+        "task_priority",
+        "task_complexity_1_to_5",
+        "planned_duration_minutes"
+    ]
+}

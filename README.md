@@ -1,36 +1,62 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# FocusFlow — AI Time Management
 
-## Getting Started
+FocusFlow is a personalized task and productivity dashboard with a Next.js frontend and a FastAPI backend. It includes account registration and login, user-isolated tasks and schedules, productivity analytics, an in-app notification center, and integration with the project's pretrained productivity model.
 
-First, run the development server:
+## Requirements
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- Node.js 20+
+- Python 3.12
+
+## Run locally
+
+Install frontend dependencies:
+
+```powershell
+npm install
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Install backend dependencies:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+```powershell
+python -m venv .venv
+.\.venv\Scripts\Activate.ps1
+pip install -r requirements.txt
+```
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+Start the API in one terminal:
 
-## Learn More
+```powershell
+python -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000
+```
 
-To learn more about Next.js, take a look at the following resources:
+Start the web app in a second terminal:
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+```powershell
+npm run dev
+```
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+Open http://localhost:3000. The API documentation is available at http://127.0.0.1:8000/docs.
 
-## Deploy on Vercel
+## Configuration
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+The app uses SQLite by default and creates `time_management.db` in the project directory. Keep local database files and environment files private; they are excluded by `.gitignore`.
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Copy `.env.example` to `.env.local` to configure the API URL, a strong `JWT_SECRET_KEY`, or optional Gmail SMTP notifications. Gmail uses a server-side Gmail App Password. In-app notifications work without Gmail.
+
+## Productivity model
+
+The API loads `ml/models/productivity_model.joblib` when present. Its training source and dataset are under `ml/`.
+
+## Validation
+
+Run backend tests:
+
+```powershell
+python -m pytest -q
+```
+
+Build the frontend:
+
+```powershell
+npm run build
+```

@@ -2,6 +2,8 @@
 
 # dependencies
 /node_modules
+/.venv
+/venv
 /.pnp
 .pnp.*
 .yarn/*
@@ -12,6 +14,9 @@
 
 # testing
 /coverage
+.pytest_cache/
+__pycache__/
+*.py[cod]
 
 # next.js
 /.next/
@@ -32,6 +37,11 @@ yarn-error.log*
 
 # env files (can opt-in for committing if needed)
 .env*
+
+# Local databases and generated reports
+*.db
+*.db-*
+PROJECT_CODE_REPORT.txt
 
 # vercel
 .vercel

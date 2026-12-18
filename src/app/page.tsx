@@ -1,69 +1,368 @@
-import Image from "next/image";
+"use client";
+
+import { FormEvent, useEffect, useState } from "react";
+import {
+  BrainCircuit, CalendarDays, Check, CheckSquare, ChevronRight, Clock3,
+  LayoutDashboard, LogOut, Menu, Plus, Sparkles, Target, TrendingUp, User,
+  X, Eye, EyeOff, Trash2, Timer, Pencil, Bell,
+} from "lucide-react";
+import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+
+type AuthUser = { id: number; public_id: string; full_name: string; username: string; email: string };
+type Task = { id: number; title: string; category: string; priority: "High" | "Medium" | "Low"; duration_minutes: number; completed: boolean; due_date: string | null; email_reminder: boolean; reminder_sent_at: string | null; created_at: string };
+type Schedule = { id: number; title: string; start_time: string; end_time: string; notes: string | null };
+type AppNotification = { id: number; title: string; message: string; created_at: string; read: boolean };
+type Dashboard = {
+  user: AuthUser; date: string; productivity_score: number; total_tasks: number; completed_tasks: number;
+  pending_tasks: number; overdue_tasks: number; today_minutes: number;
+  today_schedule: Schedule[]; weekly_productivity: { label: string; score: number }[];
+  recommendations: string[];
+};
 
 export default function Home() {
-  return (
-    <div className="flex flex-col flex-1 items-center justify-center bg-zinc-50 font-sans dark:bg-black">
-      <main className="flex flex-1 w-full max-w-3xl flex-col items-center justify-between py-32 px-16 bg-white dark:bg-black sm:items-start">
-        <Image
-          className="dark:invert h-5 w-[100px]"
-          src="/next.svg"
-          alt="Next.js logo"
-          width={100}
-          height={20}
-          priority
-        />
-        <div className="flex flex-col items-center gap-6 text-center sm:items-start sm:text-left">
-          <h1 className="max-w-xs text-3xl font-semibold leading-10 tracking-tight text-black dark:text-zinc-50">
-            To get started, edit the{" "}
-            <code className="rounded bg-black/[.06] px-1.5 py-0.5 font-mono text-[0.9em] dark:bg-white/[.08]">
-              page.tsx
-            </code>{" "}
-            file.
-          </h1>
-          <p className="max-w-md text-lg leading-8 text-zinc-600 dark:text-zinc-400">
-            Looking for a starting point or more instructions? Head over to{" "}
-            <a
-              href="https://vercel.com/templates?framework=next.js&utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Templates
-            </a>{" "}
-            or the{" "}
-            <a
-              href="https://nextjs.org/learn?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-              className="font-medium text-zinc-950 dark:text-zinc-50"
-            >
-              Learning
-            </a>{" "}
-            center.
-          </p>
-        </div>
-        <div className="flex flex-col gap-4 text-base font-medium sm:flex-row">
-          <a
-            className="flex h-12 w-full items-center justify-center gap-2 rounded-full bg-foreground px-5 text-background transition-colors hover:bg-[#383838] dark:hover:bg-[#ccc] md:w-[158px]"
-            href="https://vercel.com/new?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            <Image
-              className="dark:invert h-[14px] w-4"
-              src="/vercel.svg"
-              alt="Vercel logomark"
-              width={16}
-              height={14}
-            />
-            Deploy Now
-          </a>
-          <a
-            className="flex h-12 w-full items-center justify-center rounded-full border border-solid border-black/[.08] px-5 transition-colors hover:border-transparent hover:bg-black/[.04] dark:border-white/[.145] dark:hover:bg-[#1a1a1a] md:w-[158px]"
-            href="https://nextjs.org/docs?utm_source=create-next-app&utm_medium=appdir-template-tw&utm_campaign=create-next-app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            Documentation
-          </a>
-        </div>
-      </main>
-    </div>
+  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [token, setToken] = useState("");
+  const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
+  const [booting, setBooting] = useState(true);
+  const [menuOpen, setMenuOpen] = useState(false);
+
+  useEffect(() => {
+    const saved = localStorage.getItem("focusflow_token") || sessionStorage.getItem("focusflow_token");
+    if (!saved) { setBooting(false); return; }
+    fetch(`${API_URL}/api/auth/me`, { headers: { Authorization: `Bearer ${saved}` } })
+      .then(async (res) => {
+        if (!res.ok) throw new Error();
+        setToken(saved);
+        setCurrentUser(await res.json());
+      })
+      .catch(() => {
+        localStorage.removeItem("focusflow_token");
+        sessionStorage.removeItem("focusflow_token");
+      })
+      .finally(() => setBooting(false));
+  }, []);
+
+  async function logout() {
+    if (token) await fetch(`${API_URL}/api/auth/logout`, { method: "POST", headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+    localStorage.removeItem("focusflow_token");
+    sessionStorage.removeItem("focusflow_token");
+    setToken("");
+    setCurrentUser(null);
+  }
+
+  if (booting) return <LoadingScreen />;
+  if (!currentUser) return (
+    <AuthScreen mode={authMode} setMode={setAuthMode} onAuthenticated={(nextToken, user) => {
+      setToken(nextToken);
+      setCurrentUser(user);
+    }} />
   );
+  return <DashboardApp user={currentUser} token={token} onLogout={logout} menuOpen={menuOpen} setMenuOpen={setMenuOpen} />;
+}
+
+function LoadingScreen() {
+  return <main className="auth-shell"><div className="loading-mark"><BrainCircuit /></div><p>Loading your workspace...</p></main>;
+}
+
+function AuthScreen({ mode, setMode, onAuthenticated }: {
+  mode: "login" | "register";
+  setMode: (mode: "login" | "register") => void;
+  onAuthenticated: (token: string, user: AuthUser) => void;
+}) {
+  const [showPassword, setShowPassword] = useState(false);
+  const [remember, setRemember] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [toast, setToast] = useState<{ type: "success" | "error"; text: string } | null>(null);
+  const [forgot, setForgot] = useState(false);
+  const [resetToken, setResetToken] = useState("");
+  const [registeredId, setRegisteredId] = useState("");
+
+  async function submit(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    setBusy(true);
+    setToast(null);
+    const form = new FormData(e.currentTarget);
+    const endpoint = mode === "register" ? "/api/auth/register" : "/api/auth/login";
+    const body = mode === "register"
+      ? {
+          full_name: form.get("full_name"), username: form.get("username"), email: form.get("email"),
+          password: form.get("password"), confirm_password: form.get("confirm_password"),
+        }
+      : { identifier: form.get("identifier"), password: form.get("password"), remember_me: remember };
+    try {
+      const res = await fetch(`${API_URL}${endpoint}`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Request failed");
+      if (mode === "register") {
+        setRegisteredId(data.user.public_id);
+        setToast({ type: "success", text: `Welcome to FocusFlow, ${data.user.full_name}! Your User ID is ${data.user.public_id}` });
+        setTimeout(() => setMode("login"), 2200);
+      } else {
+        if (remember) localStorage.setItem("focusflow_token", data.access_token);
+        else sessionStorage.setItem("focusflow_token", data.access_token);
+        setToast({ type: "success", text: "Welcome back! Opening your dashboard..." });
+        onAuthenticated(data.access_token, data.user);
+      }
+    } catch (error) {
+      setToast({ type: "error", text: error instanceof Error ? error.message : "Unable to continue" });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function requestReset(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const res = await fetch(`${API_URL}/api/auth/forgot-password`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ email: form.get("email") }),
+    });
+    const data = await res.json();
+    setResetToken(data.reset_token || "");
+    setToast({ type: "success", text: data.reset_token ? "Reset token generated below." : "If the email exists, reset instructions were generated." });
+  }
+
+  async function resetPassword(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const res = await fetch(`${API_URL}/api/auth/reset-password`, {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: form.get("token"), new_password: form.get("new_password") }),
+    });
+    const data = await res.json();
+    if (!res.ok) setToast({ type: "error", text: data.detail });
+    else { setToast({ type: "success", text: "Password reset successful." }); setForgot(false); }
+  }
+
+  return (
+    <main className="auth-shell">
+      <div className="auth-orb orb-one" /><div className="auth-orb orb-two" />
+      {toast && <div className={`toast ${toast.type}`}>{toast.type === "success" ? <Check size={18} /> : <X size={18} />}<span>{toast.text}</span></div>}
+      <section className="auth-card">
+        <div className="brand"><div className="brand-icon"><BrainCircuit /></div><div><strong>FocusFlow</strong><span>AI Time Management</span></div></div>
+        {forgot ? (
+          <div className="auth-form-wrap">
+            <button className="text-button" onClick={() => setForgot(false)}>← Back to login</button>
+            <h1>Reset password</h1><p>Enter your account email to generate a secure reset token.</p>
+            <form onSubmit={requestReset} className="auth-form">
+              <label>Email address<input name="email" type="email" placeholder="you@example.com" required /></label>
+              <button className="primary-button" type="submit">Generate reset token</button>
+            </form>
+            {resetToken && <form onSubmit={resetPassword} className="auth-form">
+              <label>Reset token<input name="token" defaultValue={resetToken} required /></label>
+              <label>New password<div className="password-field"><input name="new_password" type={showPassword ? "text" : "password"} minLength={8} required /><button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff /> : <Eye />}</button></div></label>
+              <button className="primary-button" type="submit">Update password</button>
+            </form>}
+          </div>
+        ) : (
+          <>
+            <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>Sign in</button><button className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>Create account</button></div>
+            <div className="auth-heading"><h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1><p>{mode === "login" ? "Sign in to your personalized workspace." : "Start organizing your time with AI."}</p></div>
+            {registeredId && <div className="success-id"><Check /><div><strong>Registration successful</strong><span>Your User ID: {registeredId}</span></div></div>}
+            <form onSubmit={submit} className="auth-form">
+              {mode === "register" && <>
+                <label>Full name<input name="full_name" placeholder="Alex Morgan" minLength={2} required /></label>
+                <label>Username<input name="username" placeholder="alex.morgan" pattern="[A-Za-z0-9_.-]+" minLength={3} required /></label>
+              </>}
+              <label>{mode === "login" ? "User ID, username or email" : "Email address"}<input name={mode === "login" ? "identifier" : "email"} type={mode === "login" ? "text" : "email"} placeholder={mode === "login" ? "ATM10001 or alex@email.com" : "alex@example.com"} required /></label>
+              <label>Password<div className="password-field"><input name="password" type={showPassword ? "text" : "password"} minLength={mode === "register" ? 8 : 1} placeholder="••••••••" required /><button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff /> : <Eye />}</button></div></label>
+              {mode === "register" ? (
+                <label>Confirm password<div className="password-field"><input name="confirm_password" type={showPassword ? "text" : "password"} minLength={8} placeholder="••••••••" required /></div></label>
+              ) : (
+                <div className="form-options"><label className="check-label"><input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /><span>Remember me</span></label><button type="button" className="text-button" onClick={() => setForgot(true)}>Forgot password?</button></div>
+              )}
+              <button className="primary-button" type="submit" disabled={busy}>{busy ? <span className="spinner" /> : <>{mode === "login" ? "Sign in" : "Create account"}<ChevronRight /></>}</button>
+            </form>
+          </>
+        )}
+      </section>
+    </main>
+  );
+}
+
+function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
+  user: AuthUser; token: string; onLogout: () => void; menuOpen: boolean; setMenuOpen: (open: boolean) => void;
+}) {
+  const [data, setData] = useState<Dashboard | null>(null);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [showForm, setShowForm] = useState(false);
+  const [editingTaskId, setEditingTaskId] = useState<number | null>(null);
+  const [toast, setToast] = useState("");
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
+
+  async function load() {
+    const headers = { Authorization: `Bearer ${token}` };
+    const [dashRes, tasksRes, notificationsRes] = await Promise.all([
+      fetch(`${API_URL}/api/dashboard`, { headers }),
+      fetch(`${API_URL}/api/tasks`, { headers }),
+      fetch(`${API_URL}/api/notifications`, { headers }),
+    ]);
+    if (dashRes.ok) setData(await dashRes.json());
+    if (tasksRes.ok) setTasks(await tasksRes.json());
+    if (notificationsRes.ok) setNotifications(await notificationsRes.json());
+  }
+  useEffect(() => {
+    load();
+    const timer = window.setInterval(load, 15000);
+    return () => window.clearInterval(timer);
+  }, [token]);
+
+  async function markNotificationRead(notification: AppNotification) {
+    if (!notification.read) {
+      await fetch(`${API_URL}/api/notifications/${notification.id}/read`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      setNotifications((current) => current.map((item) => item.id === notification.id ? { ...item, read: true } : item));
+    }
+  }
+
+  async function addTask(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const res = await fetch(`${API_URL}/api/tasks`, {
+      method: "POST", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        title: form.get("title"),
+        priority: form.get("priority"),
+        duration_minutes: Number(form.get("duration")),
+        due_date: form.get("due_date") || null,
+        email_reminder: form.get("email_reminder") === "on",
+      }),
+    });
+    if (res.ok) { setShowForm(false); setToast("Task added successfully"); await load(); setTimeout(() => setToast(""), 2200); }
+  }
+  async function toggleTask(task: Task) {
+    await fetch(`${API_URL}/api/tasks/${task.id}`, {
+      method: "PATCH", headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({ completed: !task.completed }),
+    });
+    await load();
+  }
+  async function deleteTask(id: number) {
+    await fetch(`${API_URL}/api/tasks/${id}`, { method: "DELETE", headers: { Authorization: `Bearer ${token}` } });
+    await load();
+  }
+  async function updateTask(e: FormEvent<HTMLFormElement>, id: number) {
+    e.preventDefault();
+    const form = new FormData(e.currentTarget);
+    const dueDate = String(form.get("due_date") || "");
+    const res = await fetch(`${API_URL}/api/tasks/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+      body: JSON.stringify({
+        title: form.get("title"),
+        priority: form.get("priority"),
+        duration_minutes: Number(form.get("duration")),
+        due_date: dueDate || null,
+        email_reminder: form.get("email_reminder") === "on",
+      }),
+    });
+    if (res.ok) {
+      setEditingTaskId(null);
+      setToast("Task updated successfully");
+      await load();
+      setTimeout(() => setToast(""), 2200);
+    }
+  }
+  async function notifyTask(id: number) {
+    const res = await fetch(`${API_URL}/api/tasks/${id}/notify`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const data = await res.json();
+    setToast(res.ok ? data.message : data.detail);
+    setTimeout(() => setToast(""), 3000);
+  }
+
+  return (
+    <main className="app-shell">
+      {toast && <div className="toast success"><Check size={18} /><span>{toast}</span></div>}
+      <aside className={`sidebar ${menuOpen ? "open" : ""}`}>
+        <div className="sidebar-brand"><div className="brand-icon"><BrainCircuit /></div><div><strong>FocusFlow</strong><span>AI Time Management</span></div><button onClick={() => setMenuOpen(false)} className="mobile-close"><X /></button></div>
+        <p className="nav-label">Workspace</p>
+        <nav>
+          <a className="active" href="#dashboard"><LayoutDashboard />Dashboard</a>
+          <a href="#tasks"><CheckSquare />My Tasks</a>
+          <a href="#schedule"><CalendarDays />Schedule</a>
+          <a href="#insights"><TrendingUp />Productivity</a>
+        </nav>
+        <div className="focus-card"><div className="focus-icon"><Sparkles /></div><strong>Stay focused!</strong><p>Small steps every day create big results.</p></div>
+        <button className="logout-button" onClick={onLogout}><LogOut />Log out</button>
+      </aside>
+      {menuOpen && <button className="sidebar-backdrop" aria-label="Close menu" onClick={() => setMenuOpen(false)} />}
+      <section className="workspace">
+        <header className="topbar">
+          <button className="menu-button" onClick={() => setMenuOpen(true)}><Menu /></button>
+          <div><strong>{data ? new Date(`${data.date}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" }) : "Today"}</strong><span>Personal workspace</span></div>
+          <div className="topbar-actions">
+            <div className="notification-wrap">
+              <button className="notification-button" aria-label="Notifications" onClick={() => setNotificationsOpen(!notificationsOpen)}>
+                <Bell />
+                {notifications.some((item) => !item.read) && <span className="notification-dot" />}
+              </button>
+              {notificationsOpen && <div className="notification-panel">
+                <div className="notification-panel-head"><strong>Notifications</strong><span>{notifications.filter((item) => !item.read).length} new</span></div>
+                {notifications.length ? notifications.map((item) => <button key={item.id} className={`notification-item ${item.read ? "" : "unread"}`} onClick={() => markNotificationRead(item)}>
+                  <span className="notification-symbol"><Bell /></span>
+                  <span className="notification-copy"><strong>{item.title}</strong><span>{item.message}</span><small>{new Date(item.created_at).toLocaleString()}</small></span>
+                </button>) : <div className="notification-empty">You&apos;re all caught up.</div>}
+              </div>}
+            </div>
+            <div className="profile-pill"><div className="avatar">{user.full_name.charAt(0).toUpperCase()}</div><div><strong>{user.full_name}</strong><span>{user.public_id}</span></div></div>
+          </div>
+        </header>
+        <div className="dashboard" id="dashboard">
+          <div className="welcome-row"><div><p className="eyebrow">YOUR DAILY OVERVIEW</p><h1>Welcome back, {user.full_name.split(" ")[0]} <span>👋</span></h1><p>Plan your day, protect your focus, and finish strong.</p></div><button className="primary-button add-button" onClick={() => setShowForm(!showForm)}><Plus />Add new task</button></div>
+          {showForm && <form onSubmit={addTask} className="task-form"><input name="title" placeholder="What needs to get done?" required /><select name="priority" defaultValue="Medium"><option>High</option><option>Medium</option><option>Low</option></select><input name="duration" type="number" min="5" max="1440" defaultValue="60" aria-label="Duration" /><input name="due_date" type="date" aria-label="Due date" /><label className="reminder-check"><input name="email_reminder" type="checkbox" defaultChecked /> Gmail reminder</label><button className="primary-button" type="submit">Save task</button></form>}
+          <div className="metric-grid">
+            <Metric title="Total tasks" value={data?.total_tasks ?? 0} note="All tasks" icon={<CheckSquare />} tone="indigo" />
+            <Metric title="Completed" value={data?.completed_tasks ?? 0} note="Tasks finished" icon={<Check />} tone="green" />
+            <Metric title="Pending" value={data?.pending_tasks ?? 0} note="Tasks remaining" icon={<Clock3 />} tone="orange" />
+            <Metric title="Overdue" value={data?.overdue_tasks ?? 0} note="Needs attention" icon={<Target />} tone="red" />
+          </div>
+          <div className="dashboard-grid">
+            <section className="card task-card" id="tasks"><div className="section-heading"><div><h2>Today&apos;s tasks</h2><p>Manage your daily activities</p></div><span className="count-badge">{tasks.length} tasks</span></div>
+              <div className="task-list">{tasks.map((task) => editingTaskId === task.id ? (
+                <form className="task-edit-form" key={task.id} onSubmit={(event) => updateTask(event, task.id)}>
+                  <input name="title" defaultValue={task.title} required />
+                  <select name="priority" defaultValue={task.priority}><option>High</option><option>Medium</option><option>Low</option></select>
+                  <input name="duration" type="number" min="5" max="1440" defaultValue={task.duration_minutes} aria-label="Duration" />
+                  <input name="due_date" type="date" defaultValue={task.due_date || ""} aria-label="Due date" />
+                  <label className="reminder-check"><input name="email_reminder" type="checkbox" defaultChecked={task.email_reminder} /> Gmail</label>
+                  <button className="primary-button" type="submit">Save</button>
+                  <button className="delete-button" type="button" onClick={() => setEditingTaskId(null)} aria-label="Cancel edit"><X /></button>
+                </form>
+              ) : (
+                <div className={`task-row ${task.completed ? "completed" : ""}`} key={task.id}>
+                  <button className="task-check" onClick={() => toggleTask(task)} aria-label={task.completed ? "Mark incomplete" : "Mark complete"}>{task.completed && <Check />}</button>
+                  <div className="task-copy"><strong>{task.title}</strong><span>{task.category} · {task.duration_minutes} min{task.due_date ? ` · Due ${task.due_date}` : ""}</span></div>
+                  <span className={`priority ${task.priority.toLowerCase()}`}>{task.priority}</span>
+                  <button className="delete-button" onClick={() => notifyTask(task.id)} aria-label="Send Gmail reminder"><Bell /></button>
+                  <button className="delete-button" onClick={() => setEditingTaskId(task.id)} aria-label="Edit task"><Pencil /></button>
+                  <button className="delete-button" onClick={() => deleteTask(task.id)} aria-label="Delete task"><Trash2 /></button>
+                </div>
+              ))}
+              {tasks.length === 0 && <div className="empty-state"><CheckSquare /><strong>No tasks yet</strong><p>Add your first task and start your focused day.</p></div>}</div>
+            </section>
+            <section className="card progress-card" id="insights"><div className="section-heading"><div><h2>Daily progress</h2><p>Task completion</p></div></div><div className="progress-ring" style={{ "--progress": `${data?.productivity_score ?? 0}%` } as React.CSSProperties}><div><strong>{data?.productivity_score ?? 0}%</strong><span>Completed</span></div></div><div className="progress-stats"><span><b>{data?.completed_tasks ?? 0}</b> completed</span><span><b>{data?.pending_tasks ?? 0}</b> remaining</span></div></section>
+          </div>
+          <div className="dashboard-grid lower">
+            <section className="card chart-card"><div className="section-heading"><div><h2>Weekly productivity</h2><p>Your 7-day performance</p></div><span className="trend"><TrendingUp /> {data?.productivity_score ?? 0}%</span></div><div className="chart-wrap"><ResponsiveContainer width="100%" height="100%"><AreaChart data={data?.weekly_productivity || []}><defs><linearGradient id="score" x1="0" y1="0" x2="0" y2="1"><stop offset="5%" stopColor="#4f46e5" stopOpacity={0.28}/><stop offset="95%" stopColor="#4f46e5" stopOpacity={0}/></linearGradient></defs><CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#edf0f5"/><XAxis dataKey="label" axisLine={false} tickLine={false} tick={{ fill:"#94a3b8", fontSize:12 }}/><YAxis domain={[0,100]} axisLine={false} tickLine={false} tick={{ fill:"#94a3b8", fontSize:12 }}/><Tooltip/><Area type="monotone" dataKey="score" stroke="#4f46e5" strokeWidth={3} fill="url(#score)" animationDuration={900}/></AreaChart></ResponsiveContainer></div></section>
+            <section className="card ai-card"><div className="ai-heading"><div className="focus-icon"><BrainCircuit /></div><div><span>AI INSIGHTS</span><h2>Recommendations</h2></div></div><div className="recommendations">{data?.recommendations.map((item, index) => <div key={item}><span>{index + 1}</span><p>{item}</p></div>)}</div></section>
+          </div>
+          <section className="card schedule-card" id="schedule"><div className="section-heading"><div><h2>Today&apos;s schedule</h2><p>{data?.today_schedule.length || 0} scheduled blocks</p></div></div>{data?.today_schedule.length ? <div className="schedule-list">{data.today_schedule.map((item) => <div className="schedule-row" key={item.id}><div className="schedule-time"><Clock3 /><strong>{item.start_time.slice(0,5)}</strong></div><div><strong>{item.title}</strong><span>{item.start_time.slice(0,5)}–{item.end_time.slice(0,5)}</span></div></div>)}</div> : <div className="empty-state compact"><CalendarDays /><strong>No schedule yet</strong><p>Your focused blocks will appear here.</p></div>}</section>
+          <footer>FocusFlow · AI Time Management System</footer>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function Metric({ title, value, note, icon, tone }: { title: string; value: number; note: string; icon: React.ReactNode; tone: string }) {
+  return <div className="metric-card"><div><p>{title}</p><strong>{value}</strong><span>{note}</span></div><div className={`metric-icon ${tone}`}>{icon}</div></div>;
 }
