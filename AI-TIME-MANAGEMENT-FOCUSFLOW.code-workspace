@@ -1,0 +1,18 @@
+{
+  "folders": [
+    {
+      "path": ".",
+      "name": "AI TIME MANAGEMENT"
+    },
+    {
+      "path": "src/app",
+      "name": "Frontend"
+    }
+  ],
+  "settings": {
+    "explorer.compactFolders": false,
+    "files.exclude": {
+      "src/**": true
+    }
+  }
+}

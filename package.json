@@ -4,7 +4,7 @@
   "private": true,
   "scripts": {
     "dev": "next dev",
-    "dev:all": "node scripts/dev-all.js",
+    "dev:all": "node scripts/dev-all.mjs",
     "backend": "python .venv/Scripts/python.exe -m uvicorn backend.main:app --reload --host 127.0.0.1 --port 8000",
     "build": "next build",
     "start": "next start",

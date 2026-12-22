@@ -1,17 +1,18 @@
 "use client";
 
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useCallback, useEffect, useState } from "react";
 import {
   BrainCircuit, CalendarDays, Check, CheckSquare, ChevronRight, Clock3,
-  LayoutDashboard, LogOut, Menu, Plus, Sparkles, Target, TrendingUp, User,
-  X, Eye, EyeOff, Trash2, Timer, Pencil, Bell,
+  LayoutDashboard, LogOut, Menu, Plus, Shield, Sparkles, Target, TrendingUp,
+  X, Eye, EyeOff, Trash2, Pencil, Bell,
 } from "lucide-react";
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
+import { AdminDashboard } from "@/components/AdminDashboard";
 
-const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+const API_URL = process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
-type AuthUser = { id: number; public_id: string; full_name: string; username: string; email: string };
-type Task = { id: number; title: string; category: string; priority: "High" | "Medium" | "Low"; duration_minutes: number; completed: boolean; due_date: string | null; email_reminder: boolean; reminder_sent_at: string | null; created_at: string };
+type AuthUser = { id: number; public_id: string; full_name: string; username: string; email: string; phone?: string | null; is_admin?: boolean; is_active?: boolean };
+type Task = { id: number; title: string; category: string; priority: "High" | "Medium" | "Low"; duration_minutes: number; completed: boolean; due_date: string | null; created_at: string };
 type Schedule = { id: number; title: string; start_time: string; end_time: string; notes: string | null };
 type AppNotification = { id: number; title: string; message: string; created_at: string; read: boolean };
 type Dashboard = {
@@ -22,7 +23,7 @@ type Dashboard = {
 };
 
 export default function Home() {
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
+  const [authMode, setAuthMode] = useState<"login" | "register" | "admin">("login");
   const [token, setToken] = useState("");
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [booting, setBooting] = useState(true);
@@ -30,7 +31,10 @@ export default function Home() {
 
   useEffect(() => {
     const saved = localStorage.getItem("focusflow_token") || sessionStorage.getItem("focusflow_token");
-    if (!saved) { setBooting(false); return; }
+    if (!saved) {
+      queueMicrotask(() => setBooting(false));
+      return;
+    }
     fetch(`${API_URL}/api/auth/me`, { headers: { Authorization: `Bearer ${saved}` } })
       .then(async (res) => {
         if (!res.ok) throw new Error();
@@ -59,6 +63,9 @@ export default function Home() {
       setCurrentUser(user);
     }} />
   );
+  if (currentUser.is_admin) return (
+    <AdminDashboard user={currentUser} token={token} onLogout={logout} />
+  );
   return <DashboardApp user={currentUser} token={token} onLogout={logout} menuOpen={menuOpen} setMenuOpen={setMenuOpen} />;
 }
 
@@ -66,9 +73,30 @@ function LoadingScreen() {
   return <main className="auth-shell"><div className="loading-mark"><BrainCircuit /></div><p>Loading your workspace...</p></main>;
 }
 
+function formatApiError(detail: unknown, fallback: string): string {
+  if (typeof detail === "string" && detail.trim()) return detail;
+  if (Array.isArray(detail) && detail.length > 0) {
+    const first = detail[0] as { msg?: string; loc?: unknown[] };
+    if (first?.msg) {
+      const field = Array.isArray(first.loc) ? first.loc[first.loc.length - 1] : null;
+      return field && typeof field === "string" ? `${field}: ${first.msg}` : first.msg;
+    }
+  }
+  return fallback;
+}
+
+function formatFetchError(error: unknown, fallback: string): string {
+  if (error instanceof TypeError) {
+    return process.env.NODE_ENV === "production"
+      ? "Cannot connect to the API. Deploy the FastAPI backend and set NEXT_PUBLIC_API_URL in Vercel."
+      : `Cannot connect to the API at ${API_URL}. Make sure the FastAPI backend is running.`;
+  }
+  return error instanceof Error ? error.message : fallback;
+}
+
 function AuthScreen({ mode, setMode, onAuthenticated }: {
-  mode: "login" | "register";
-  setMode: (mode: "login" | "register") => void;
+  mode: "login" | "register" | "admin";
+  setMode: (mode: "login" | "register" | "admin") => void;
   onAuthenticated: (token: string, user: AuthUser) => void;
 }) {
   const [showPassword, setShowPassword] = useState(false);
@@ -78,6 +106,12 @@ function AuthScreen({ mode, setMode, onAuthenticated }: {
   const [forgot, setForgot] = useState(false);
   const [resetToken, setResetToken] = useState("");
   const [registeredId, setRegisteredId] = useState("");
+
+  function switchMode(nextMode: "login" | "register" | "admin") {
+    setMode(nextMode);
+    setToast(null);
+    setShowPassword(false);
+  }
 
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -95,23 +129,23 @@ function AuthScreen({ mode, setMode, onAuthenticated }: {
       const res = await fetch(`${API_URL}${endpoint}`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.detail || "Request failed");
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(formatApiError(data.detail, "Request failed"));
       if (mode === "register") {
         setRegisteredId(data.user.public_id);
         setToast({ type: "success", text: `Welcome to FocusFlow, ${data.user.full_name}! Your User ID is ${data.user.public_id}` });
-        setTimeout(() => setMode("login"), 2200);
+        setTimeout(() => switchMode("login"), 2200);
       } else {
+        if (mode === "admin" && !data.user?.is_admin) {
+          throw new Error("Admin access only. Sign in with the admin credentials.");
+        }
         if (remember) localStorage.setItem("focusflow_token", data.access_token);
         else sessionStorage.setItem("focusflow_token", data.access_token);
         setToast({ type: "success", text: "Welcome back! Opening your dashboard..." });
         onAuthenticated(data.access_token, data.user);
       }
     } catch (error) {
-      const message = error instanceof TypeError && process.env.NODE_ENV === "production"
-        ? "Cannot connect to the API. Deploy the FastAPI backend and set NEXT_PUBLIC_API_URL in Vercel."
-        : error instanceof Error ? error.message : "Unable to continue";
-      setToast({ type: "error", text: message });
+      setToast({ type: "error", text: formatFetchError(error, "Unable to continue") });
     } finally {
       setBusy(false);
     }
@@ -162,10 +196,28 @@ function AuthScreen({ mode, setMode, onAuthenticated }: {
           </div>
         ) : (
           <>
-            <div className="auth-tabs"><button className={mode === "login" ? "active" : ""} onClick={() => setMode("login")}>Sign in</button><button className={mode === "register" ? "active" : ""} onClick={() => setMode("register")}>Create account</button></div>
+            <div className="auth-tabs three"><button className={mode === "login" ? "active" : ""} onClick={() => switchMode("login")}>Sign in</button><button className={mode === "register" ? "active" : ""} onClick={() => switchMode("register")}>Create account</button><button className={mode === "admin" ? "active" : ""} onClick={() => switchMode("admin")}>Admin</button></div>
+            {mode === "admin" ? (
+              <>
+                <div className="auth-heading">
+                  <h1>Admin Portal</h1>
+                  <p>Single-admin access to view and manage user databases.</p>
+                </div>
+                <div className="admin-status-note">
+                  <Shield size={16} />
+                  <span>Admin login only · Registration is disabled</span>
+                </div>
+                <form key="admin-login" onSubmit={submit} className="auth-form">
+                  <label>Admin username<input name="identifier" placeholder="viniksan" required /></label>
+                  <label>Password<div className="password-field"><input name="password" type={showPassword ? "text" : "password"} placeholder="••••••••" required /><button type="button" onClick={() => setShowPassword(!showPassword)}>{showPassword ? <EyeOff /> : <Eye />}</button></div></label>
+                  <button className="primary-button" type="submit" disabled={busy}>{busy ? <span className="spinner" /> : <>Open Admin Console<ChevronRight /></>}</button>
+                </form>
+              </>
+            ) : (
+            <>
             <div className="auth-heading"><h1>{mode === "login" ? "Welcome back" : "Create your account"}</h1><p>{mode === "login" ? "Sign in to your personalized workspace." : "Start organizing your time with AI."}</p></div>
             {registeredId && <div className="success-id"><Check /><div><strong>Registration successful</strong><span>Your User ID: {registeredId}</span></div></div>}
-            <form onSubmit={submit} className="auth-form">
+            <form key={mode} onSubmit={submit} className="auth-form">
               {mode === "register" && <>
                 <label>Full name<input name="full_name" placeholder="Alex Morgan" minLength={2} required /></label>
                 <label>Username<input name="username" placeholder="alex.morgan" pattern="[A-Za-z0-9_.-]+" minLength={3} required /></label>
@@ -179,6 +231,8 @@ function AuthScreen({ mode, setMode, onAuthenticated }: {
               )}
               <button className="primary-button" type="submit" disabled={busy}>{busy ? <span className="spinner" /> : <>{mode === "login" ? "Sign in" : "Create account"}<ChevronRight /></>}</button>
             </form>
+            </>
+            )}
           </>
         )}
       </section>
@@ -197,7 +251,7 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
   const [notifications, setNotifications] = useState<AppNotification[]>([]);
   const [notificationsOpen, setNotificationsOpen] = useState(false);
 
-  async function load() {
+  const load = useCallback(async () => {
     const headers = { Authorization: `Bearer ${token}` };
     const [dashRes, tasksRes, notificationsRes] = await Promise.all([
       fetch(`${API_URL}/api/dashboard`, { headers }),
@@ -207,12 +261,15 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
     if (dashRes.ok) setData(await dashRes.json());
     if (tasksRes.ok) setTasks(await tasksRes.json());
     if (notificationsRes.ok) setNotifications(await notificationsRes.json());
-  }
-  useEffect(() => {
-    load();
-    const timer = window.setInterval(load, 15000);
-    return () => window.clearInterval(timer);
   }, [token]);
+  useEffect(() => {
+    const initialLoad = window.setTimeout(() => void load(), 0);
+    const timer = window.setInterval(load, 15000);
+    return () => {
+      window.clearTimeout(initialLoad);
+      window.clearInterval(timer);
+    };
+  }, [load]);
 
   async function markNotificationRead(notification: AppNotification) {
     if (!notification.read) {
@@ -234,7 +291,6 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
         priority: form.get("priority"),
         duration_minutes: Number(form.get("duration")),
         due_date: form.get("due_date") || null,
-        email_reminder: form.get("email_reminder") === "on",
       }),
     });
     if (res.ok) { setShowForm(false); setToast("Task added successfully"); await load(); setTimeout(() => setToast(""), 2200); }
@@ -262,7 +318,6 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
         priority: form.get("priority"),
         duration_minutes: Number(form.get("duration")),
         due_date: dueDate || null,
-        email_reminder: form.get("email_reminder") === "on",
       }),
     });
     if (res.ok) {
@@ -271,15 +326,6 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
       await load();
       setTimeout(() => setToast(""), 2200);
     }
-  }
-  async function notifyTask(id: number) {
-    const res = await fetch(`${API_URL}/api/tasks/${id}/notify`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
-    setToast(res.ok ? data.message : data.detail);
-    setTimeout(() => setToast(""), 3000);
   }
 
   return (
@@ -321,7 +367,7 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
         </header>
         <div className="dashboard" id="dashboard">
           <div className="welcome-row"><div><p className="eyebrow">YOUR DAILY OVERVIEW</p><h1>Welcome back, {user.full_name.split(" ")[0]} <span>👋</span></h1><p>Plan your day, protect your focus, and finish strong.</p></div><button className="primary-button add-button" onClick={() => setShowForm(!showForm)}><Plus />Add new task</button></div>
-          {showForm && <form onSubmit={addTask} className="task-form"><input name="title" placeholder="What needs to get done?" required /><select name="priority" defaultValue="Medium"><option>High</option><option>Medium</option><option>Low</option></select><input name="duration" type="number" min="5" max="1440" defaultValue="60" aria-label="Duration" /><input name="due_date" type="date" aria-label="Due date" /><label className="reminder-check"><input name="email_reminder" type="checkbox" defaultChecked /> Gmail reminder</label><button className="primary-button" type="submit">Save task</button></form>}
+          {showForm && <form onSubmit={addTask} className="task-form"><input name="title" placeholder="What needs to get done?" required /><select name="priority" defaultValue="Medium"><option>High</option><option>Medium</option><option>Low</option></select><input name="duration" type="number" min="5" max="1440" defaultValue="60" aria-label="Duration" /><input name="due_date" type="date" aria-label="Due date" /><button className="primary-button" type="submit">Save task</button></form>}
           <div className="metric-grid">
             <Metric title="Total tasks" value={data?.total_tasks ?? 0} note="All tasks" icon={<CheckSquare />} tone="indigo" />
             <Metric title="Completed" value={data?.completed_tasks ?? 0} note="Tasks finished" icon={<Check />} tone="green" />
@@ -336,7 +382,6 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
                   <select name="priority" defaultValue={task.priority}><option>High</option><option>Medium</option><option>Low</option></select>
                   <input name="duration" type="number" min="5" max="1440" defaultValue={task.duration_minutes} aria-label="Duration" />
                   <input name="due_date" type="date" defaultValue={task.due_date || ""} aria-label="Due date" />
-                  <label className="reminder-check"><input name="email_reminder" type="checkbox" defaultChecked={task.email_reminder} /> Gmail</label>
                   <button className="primary-button" type="submit">Save</button>
                   <button className="delete-button" type="button" onClick={() => setEditingTaskId(null)} aria-label="Cancel edit"><X /></button>
                 </form>
@@ -345,7 +390,6 @@ function DashboardApp({ user, token, onLogout, menuOpen, setMenuOpen }: {
                   <button className="task-check" onClick={() => toggleTask(task)} aria-label={task.completed ? "Mark incomplete" : "Mark complete"}>{task.completed && <Check />}</button>
                   <div className="task-copy"><strong>{task.title}</strong><span>{task.category} · {task.duration_minutes} min{task.due_date ? ` · Due ${task.due_date}` : ""}</span></div>
                   <span className={`priority ${task.priority.toLowerCase()}`}>{task.priority}</span>
-                  <button className="delete-button" onClick={() => notifyTask(task.id)} aria-label="Send Gmail reminder"><Bell /></button>
                   <button className="delete-button" onClick={() => setEditingTaskId(task.id)} aria-label="Edit task"><Pencil /></button>
                   <button className="delete-button" onClick={() => deleteTask(task.id)} aria-label="Delete task"><Trash2 /></button>
                 </div>

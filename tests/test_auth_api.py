@@ -28,6 +28,7 @@ def test_registration_login_duplicate_and_logout():
     first = register()
     assert first.status_code == 201
     assert first.json()["user"]["public_id"] == "ATM10001"
+    assert "gmail" not in first.json()["message"].lower()
 
     duplicate = register()
     assert duplicate.status_code == 409
@@ -70,7 +71,7 @@ def test_user_data_isolation():
     assert not any(item["title"] == "Task added" for item in other_notifications)
 
 
-def test_task_email_notification_does_not_block_task_operations():
+def test_task_create_and_complete_with_in_app_notifications():
     login = client.post(
         "/api/auth/login",
         json={"identifier": "alex", "password": "StrongPass123!"},
@@ -81,9 +82,8 @@ def test_task_email_notification_does_not_block_task_operations():
         "/api/tasks",
         headers=headers,
         json={
-            "title": "Gmail notification task",
+            "title": "Focus session task",
             "duration_minutes": 30,
-            "email_reminder": True,
         },
     )
     assert created.status_code == 201
@@ -96,3 +96,68 @@ def test_task_email_notification_does_not_block_task_operations():
     )
     assert completed.status_code == 200
     assert completed.json()["completed"] is True
+    notifications = client.get("/api/notifications", headers=headers).json()
+    assert any(item["title"] == "Task completed" for item in notifications)
+
+
+def test_single_admin_access_and_user_db_view():
+    status_res = client.get("/api/admin/status")
+    assert status_res.status_code == 200
+    assert status_res.json()["admin_exists"] is True
+
+    # Admin registration is permanently disabled
+    reg_res = client.post("/api/admin/register", json={
+        "full_name": "Second Admin",
+        "username": "secondadmin",
+        "email": "second@example.com",
+        "password": "StrongPassword123",
+        "confirm_password": "StrongPassword123",
+    })
+    assert reg_res.status_code == 403
+
+    # Regular user is blocked from admin endpoints
+    user_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "alex", "password": "StrongPass123!"},
+    ).json()
+    user_headers = {"Authorization": f"Bearer {user_login['access_token']}"}
+    assert client.get("/api/admin/overview", headers=user_headers).status_code == 403
+    assert client.get("/api/admin/users", headers=user_headers).status_code == 403
+
+    # Admin login with viniksan / jarvis
+    admin_login = client.post(
+        "/api/auth/login",
+        json={"identifier": "viniksan", "password": "jarvis"},
+    )
+    assert admin_login.status_code == 200
+    admin_data = admin_login.json()
+    assert admin_data["user"]["is_admin"] is True
+    assert admin_data["user"]["public_id"] == "ADMIN001"
+    admin_headers = {"Authorization": f"Bearer {admin_data['access_token']}"}
+
+    # Admin can view overview, all users, and individual user database
+    overview = client.get("/api/admin/overview", headers=admin_headers)
+    assert overview.status_code == 200
+    assert overview.json()["total_users"] >= 3
+
+    users = client.get("/api/admin/users", headers=admin_headers)
+    assert users.status_code == 200
+    assert all("password_hash" not in u for u in users.json())
+
+    admin_id = admin_data["user"]["id"]
+    assert client.delete(f"/api/admin/users/{admin_id}", headers=admin_headers).status_code == 400
+    assert client.patch(
+        f"/api/admin/users/{admin_id}/status",
+        headers=admin_headers,
+        json={"is_active": False},
+    ).status_code == 400
+
+    jamie = next(u for u in users.json() if u["username"] == "jamie")
+    detail = client.get(f"/api/admin/users/{jamie['id']}", headers=admin_headers)
+    assert detail.status_code == 200
+    assert detail.json()["user"]["username"] == "jamie"
+
+    tasks = client.get("/api/admin/tasks", headers=admin_headers)
+    assert tasks.status_code == 200
+    assert any(t["owner_username"] == "alex" for t in tasks.json())
+

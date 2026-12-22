@@ -41,7 +41,7 @@ Open http://localhost:3000. The API documentation is available at http://127.0.0
 
 The app uses SQLite by default and creates `time_management.db` in the project directory. Keep local database files and environment files private; they are excluded by `.gitignore`.
 
-Copy `.env.example` to `.env.local` to configure the API URL, a strong `JWT_SECRET_KEY`, or optional Gmail SMTP notifications. Gmail uses a server-side Gmail App Password. In-app notifications work without Gmail.
+Copy `.env.example` to `.env.local` to configure the API URL and a strong `JWT_SECRET_KEY`. In-app notifications work out of the box.
 
 ## Deploy
 

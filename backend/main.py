@@ -1,10 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
+import logging
 import os
-import smtplib
-import asyncio
-from email.message import EmailMessage
 from pathlib import Path
-from contextlib import asynccontextmanager
 
 import joblib
 import pandas as pd
@@ -25,6 +22,7 @@ from .auth import (
     ALGORITHM,
     create_access_token,
     create_reset_token,
+    get_current_admin,
     get_current_user,
     hash_password,
     verify_password,
@@ -32,6 +30,8 @@ from .auth import (
 from .database import Base, engine, get_db, SessionLocal
 from .models import AppNotification, RevokedToken, Schedule, Task, TimeEntry, User
 from .schemas import (
+    AdminRegisterRequest,
+    AdminUserStatusUpdate,
     ForgotPasswordRequest,
     LoginRequest,
     RegisterRequest,
@@ -46,20 +46,7 @@ from .schemas import (
     UserResponse,
 )
 
-@asynccontextmanager
-async def lifespan(application: FastAPI):
-    reminder_worker = asyncio.create_task(run_gmail_reminder_worker())
-    try:
-        yield
-    finally:
-        reminder_worker.cancel()
-        try:
-            await reminder_worker
-        except asyncio.CancelledError:
-            pass
-
-
-app = FastAPI(title="FocusFlow Time Management API", version="1.0.0", lifespan=lifespan)
+app = FastAPI(title="FocusFlow Time Management API", version="1.0.0")
 bearer_scheme = HTTPBearer(auto_error=False)
 allowed_origins = [
     origin.strip().rstrip("/")
@@ -81,87 +68,89 @@ Base.metadata.create_all(bind=engine)
 
 if str(engine.url).startswith("sqlite"):
     with engine.begin() as connection:
-        columns = {
-            row[1] for row in connection.execute(text("PRAGMA table_info(tasks)")).fetchall()
+        user_columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(users)")).fetchall()
         }
-        if "email_reminder" not in columns:
-            connection.execute(text("ALTER TABLE tasks ADD COLUMN email_reminder BOOLEAN DEFAULT 0"))
-        if "reminder_sent_at" not in columns:
-            connection.execute(text("ALTER TABLE tasks ADD COLUMN reminder_sent_at DATETIME"))
+        if "is_admin" not in user_columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN is_admin BOOLEAN DEFAULT 0"))
+        if "phone" not in user_columns:
+            connection.execute(text("ALTER TABLE users ADD COLUMN phone VARCHAR(20)"))
+
+ADMIN_USERNAME = os.getenv("ADMIN_USERNAME", "viniksan").strip().lower()
+ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "jarvis")
+ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "viniksan@example.com").strip().lower()
+AUTO_SEED_ADMIN = os.getenv("AUTO_SEED_ADMIN", "true").strip().lower() == "true"
+
+
+def seed_single_admin() -> None:
+    if not AUTO_SEED_ADMIN:
+        return
+    db = SessionLocal()
+    try:
+        existing_admin = db.query(User).filter(User.is_admin.is_(True)).first()
+        if existing_admin:
+            updated = False
+            if existing_admin.username != ADMIN_USERNAME:
+                existing_admin.username = ADMIN_USERNAME
+                updated = True
+            if existing_admin.public_id != "ADMIN001":
+                existing_admin.public_id = "ADMIN001"
+                updated = True
+            if not existing_admin.is_active:
+                existing_admin.is_active = True
+                updated = True
+            if not verify_password(ADMIN_PASSWORD, existing_admin.password_hash):
+                existing_admin.password_hash = hash_password(ADMIN_PASSWORD)
+                updated = True
+            if updated:
+                db.commit()
+            return
+        existing_user = db.query(User).filter(
+            or_(User.username == ADMIN_USERNAME, User.email == ADMIN_EMAIL)
+        ).first()
+        if existing_user:
+            existing_user.is_admin = True
+            existing_user.username = ADMIN_USERNAME
+            existing_user.password_hash = hash_password(ADMIN_PASSWORD)
+            existing_user.public_id = "ADMIN001"
+            existing_user.is_active = True
+            db.commit()
+            return
+        admin = User(
+            public_id="ADMIN001",
+            full_name="Viniksan",
+            username=ADMIN_USERNAME,
+            email=ADMIN_EMAIL,
+            password_hash=hash_password(ADMIN_PASSWORD),
+            is_admin=True,
+            is_active=True,
+        )
+        db.add(admin)
+        db.commit()
+    finally:
+        db.close()
+
+
+seed_single_admin()
 
 MODEL_PATH = PROJECT_ROOT / "ml" / "models" / "productivity_model.joblib"
-ml_model = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
-
-
-def send_gmail(to_email: str, subject: str, body: str) -> None:
-    smtp_host = os.getenv("SMTP_HOST", "smtp.gmail.com")
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
-    smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
-    placeholders = {"your-account@gmail.com", "your-gmail-app-password"}
-    if (
-        not smtp_user
-        or not smtp_password
-        or smtp_user in placeholders
-        or smtp_password in placeholders
-    ):
-        raise HTTPException(
-            status_code=503,
-            detail="Gmail notifications are not configured. Set SMTP_USER and SMTP_PASSWORD in the server .env.local file.",
-        )
-    message = EmailMessage()
-    message["From"] = smtp_user
-    message["To"] = to_email
-    message["Subject"] = subject
-    message.set_content(body)
-    with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as smtp:
-        smtp.starttls()
-        smtp.login(smtp_user, smtp_password)
-        smtp.send_message(message)
-
-
-async def run_gmail_reminder_worker() -> None:
-    while True:
-        db = SessionLocal()
-        try:
-            today = date.today()
-            tasks = db.query(Task).filter(
-                Task.completed.is_(False),
-                Task.email_reminder.is_(True),
-                Task.reminder_sent_at.is_(None),
-                Task.due_date.is_not(None),
-                Task.due_date >= today,
-            ).all()
-            for task in tasks:
-                owner = db.query(User).filter(User.id == task.user_id).first()
-                if not owner or not owner.email:
-                    continue
-                if task.due_date > today + timedelta(days=1):
-                    continue
-                try:
-                    send_gmail(
-                        owner.email,
-                        f"FocusFlow task due: {task.title}",
-                        (
-                            f"Hello {owner.full_name},\n\n"
-                            f"Your task '{task.title}' is due on {task.due_date.isoformat()}.\n"
-                            f"Priority: {task.priority}\n"
-                            f"Duration: {task.duration_minutes} minutes\n\n"
-                            "Open FocusFlow to complete or update this task."
-                        ),
-                    )
-                    task.reminder_sent_at = datetime.utcnow()
-                    db.commit()
-                except (HTTPException, OSError, smtplib.SMTPException):
-                    continue
-        finally:
-            db.close()
-        await asyncio.sleep(300)
+try:
+    ml_model = joblib.load(MODEL_PATH) if MODEL_PATH.exists() else None
+except (ImportError, ModuleNotFoundError, TypeError, ValueError) as exc:
+    # A model trained with another scikit-learn version must not prevent the API
+    # from starting; recommendations have a non-ML fallback below.
+    logging.warning("Could not load productivity model at %s: %s", MODEL_PATH, exc)
+    ml_model = None
 
 
 def get_next_public_id(db: Session) -> str:
-    highest = db.query(func.max(User.id)).scalar() or 0
-    return f"ATM{10000 + highest + 1:05d}"
+    ids = [row[0] for row in db.query(User.public_id).filter(User.public_id.like("ATM%")).all()]
+    highest = 10000
+    for public_id in ids:
+        suffix = public_id[3:]
+        if suffix.isdigit():
+            highest = max(highest, int(suffix))
+    return f"ATM{highest + 1:05d}"
 
 
 def add_app_notification(db: Session, user_id: int, title: str, message: str) -> None:
@@ -197,27 +186,7 @@ def register(payload: RegisterRequest, db: Session = Depends(get_db)):
         f"Hi {user.full_name}, your account is ready. Your User ID is {user.public_id}.",
     )
     db.commit()
-    try:
-        send_gmail(
-            user.email,
-            "Welcome to FocusFlow - Your AI Time Management Workspace",
-            (
-                f"Hello {user.full_name},\n\n"
-                "Welcome to FocusFlow! Your account has been created successfully.\n\n"
-                f"Your User ID: {user.public_id}\n"
-                f"Username: {user.username}\n\n"
-                "You can now organize tasks, view productivity insights, track schedules, "
-                "and receive task reminders in Gmail.\n\n"
-                "Stay focused!\n"
-                "FocusFlow Team"
-            ),
-        )
-        welcome_message = "Registration successful. A welcome email was sent."
-    except HTTPException:
-        welcome_message = "Registration successful. Gmail welcome email is not configured."
-    except (OSError, smtplib.SMTPException):
-        welcome_message = "Registration successful. Welcome email could not be sent."
-    return {"message": welcome_message, "user": UserResponse.model_validate(user)}
+    return {"message": "Registration successful.", "user": UserResponse.model_validate(user)}
 
 
 @app.post("/api/auth/login", response_model=TokenResponse)
@@ -306,28 +275,6 @@ def mark_app_notification_read(
     return {"message": "Notification marked as read"}
 
 
-@app.get("/api/notifications/status")
-def notification_status(current_user: User = Depends(get_current_user)):
-    smtp_user = os.getenv("SMTP_USER", "").strip()
-    smtp_password = os.getenv("SMTP_PASSWORD", "").strip()
-    placeholders = {"your-account@gmail.com", "your-gmail-app-password"}
-    configured = bool(
-        smtp_user
-        and smtp_password
-        and smtp_user not in placeholders
-        and smtp_password not in placeholders
-    )
-    return {
-        "configured": configured,
-        "recipient": current_user.email,
-        "message": (
-            "Gmail notifications are configured."
-            if configured
-            else "Gmail notifications require SMTP_USER and SMTP_PASSWORD in the server .env.local file."
-        ),
-    }
-
-
 @app.post("/api/auth/logout")
 def logout(
     current_user: User = Depends(get_current_user),
@@ -360,8 +307,6 @@ def list_tasks(current_user: User = Depends(get_current_user), db: Session = Dep
             "duration_minutes": task.duration_minutes,
             "completed": task.completed,
             "due_date": task.due_date,
-            "email_reminder": task.email_reminder,
-            "reminder_sent_at": task.reminder_sent_at.isoformat() if task.reminder_sent_at else None,
             "created_at": task.created_at.isoformat(),
         }
         for task in tasks
@@ -381,22 +326,6 @@ def create_task(payload: TaskCreate, current_user: User = Depends(get_current_us
         f"'{task.title}' was added to your task list.",
     )
     db.commit()
-    if task.email_reminder:
-        try:
-            send_gmail(
-                current_user.email,
-                f"New FocusFlow task: {task.title}",
-                (
-                    f"Hello {current_user.full_name},\n\n"
-                    f"A new task was added: {task.title}\n"
-                    f"Priority: {task.priority}\n"
-                    f"Duration: {task.duration_minutes} minutes\n"
-                    f"Due date: {task.due_date.isoformat() if task.due_date else 'No due date'}\n\n"
-                    "Open FocusFlow to manage or complete this task."
-                ),
-            )
-        except (HTTPException, OSError, smtplib.SMTPException):
-            pass
     return {
         "id": task.id,
         "title": task.title,
@@ -405,8 +334,6 @@ def create_task(payload: TaskCreate, current_user: User = Depends(get_current_us
         "duration_minutes": task.duration_minutes,
         "completed": task.completed,
         "due_date": task.due_date,
-        "email_reminder": task.email_reminder,
-        "reminder_sent_at": task.reminder_sent_at.isoformat() if task.reminder_sent_at else None,
         "created_at": task.created_at.isoformat(),
     }
 
@@ -435,21 +362,6 @@ def update_task(task_id: int, payload: TaskUpdate, current_user: User = Depends(
             f"Great work! '{task.title}' is complete.",
         )
         db.commit()
-    if marked_completed and task.email_reminder:
-        try:
-            send_gmail(
-                current_user.email,
-                f"Task completed: {task.title}",
-                (
-                    f"Hello {current_user.full_name},\n\n"
-                    f"Great work! The task '{task.title}' has been completed.\n"
-                    f"Priority: {task.priority}\n"
-                    f"Duration: {task.duration_minutes} minutes\n\n"
-                    "Keep up the momentum in FocusFlow."
-                ),
-            )
-        except (HTTPException, OSError, smtplib.SMTPException):
-            pass
     return {
         "id": task.id,
         "title": task.title,
@@ -458,8 +370,6 @@ def update_task(task_id: int, payload: TaskUpdate, current_user: User = Depends(
         "duration_minutes": task.duration_minutes,
         "completed": task.completed,
         "due_date": task.due_date,
-        "email_reminder": task.email_reminder,
-        "reminder_sent_at": task.reminder_sent_at.isoformat() if task.reminder_sent_at else None,
         "created_at": task.created_at.isoformat(),
     }
 
@@ -573,40 +483,6 @@ def dashboard(current_user: User = Depends(get_current_user), db: Session = Depe
     }
 
 
-@app.post("/api/tasks/{task_id}/notify")
-def notify_task(
-    task_id: int,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-):
-    task = db.query(Task).filter(Task.id == task_id, Task.user_id == current_user.id).first()
-    if not task:
-        raise HTTPException(status_code=404, detail="Task not found")
-    send_gmail(
-        current_user.email,
-        f"FocusFlow reminder: {task.title}",
-        (
-            f"Hello {current_user.full_name},\n\n"
-            f"This is a reminder for: {task.title}\n"
-            f"Priority: {task.priority}\n"
-            f"Duration: {task.duration_minutes} minutes\n"
-            f"Due date: {task.due_date.isoformat() if task.due_date else 'No due date'}\n\n"
-            "Open FocusFlow to manage or complete this task."
-        ),
-    )
-    return {"message": f"Reminder sent to {current_user.email}"}
-
-
-@app.post("/api/notifications/test")
-def test_notification(current_user: User = Depends(get_current_user)):
-    send_gmail(
-        current_user.email,
-        "FocusFlow notification test",
-        f"Hello {current_user.full_name}, Gmail notifications are working for your FocusFlow account.",
-    )
-    return {"message": f"Test email sent to {current_user.email}"}
-
-
 @app.get("/api/predictions/productivity")
 def predict_productivity(
     current_user: User = Depends(get_current_user),
@@ -643,3 +519,242 @@ def predict_productivity(
         "model": "Random Forest Productivity Model",
         "training_accuracy": 0.59,
     }
+
+
+@app.get("/api/admin/status")
+def admin_status(db: Session = Depends(get_db)):
+    exists = db.query(User).filter(User.is_admin.is_(True)).first() is not None
+    return {"admin_exists": exists}
+
+
+@app.post("/api/admin/register", status_code=status.HTTP_403_FORBIDDEN)
+def register_admin(_payload: AdminRegisterRequest):
+    raise HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="Admin registration is disabled. Sign in with the configured admin credentials.",
+    )
+
+
+@app.get("/api/admin/overview")
+def admin_overview(_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    total_users = db.query(User).count()
+    active_users = db.query(User).filter(User.is_active.is_(True)).count()
+    total_tasks = db.query(Task).count()
+    completed_tasks = db.query(Task).filter(Task.completed.is_(True)).count()
+    total_schedules = db.query(Schedule).count()
+    total_notifications = db.query(AppNotification).count()
+    total_minutes = db.query(func.coalesce(func.sum(TimeEntry.minutes), 0)).scalar() or 0
+    return {
+        "total_users": total_users,
+        "active_users": active_users,
+        "total_tasks": total_tasks,
+        "completed_tasks": completed_tasks,
+        "pending_tasks": total_tasks - completed_tasks,
+        "total_schedules": total_schedules,
+        "total_notifications": total_notifications,
+        "total_focus_minutes": int(total_minutes),
+    }
+
+
+@app.get("/api/admin/users")
+def admin_list_users(_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    users = db.query(User).order_by(User.is_admin.desc(), User.created_at.desc()).all()
+    results = []
+    for user in users:
+        task_count = db.query(Task).filter(Task.user_id == user.id).count()
+        completed_count = db.query(Task).filter(Task.user_id == user.id, Task.completed.is_(True)).count()
+        schedule_count = db.query(Schedule).filter(Schedule.user_id == user.id).count()
+        focus_minutes = db.query(func.coalesce(func.sum(TimeEntry.minutes), 0)).filter(TimeEntry.user_id == user.id).scalar() or 0
+        results.append({
+            "id": user.id,
+            "public_id": user.public_id,
+            "full_name": user.full_name,
+            "username": user.username,
+            "email": user.email,
+            "phone": user.phone,
+            "is_admin": user.is_admin,
+            "is_active": user.is_active,
+            "created_at": user.created_at.isoformat(),
+            "task_count": task_count,
+            "completed_tasks": completed_count,
+            "schedule_count": schedule_count,
+            "focus_minutes": int(focus_minutes),
+        })
+    return results
+
+
+@app.get("/api/admin/users/{user_id}")
+def admin_user_detail(user_id: int, _admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    user = db.query(User).filter(User.id == user_id).first()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    tasks = db.query(Task).filter(Task.user_id == user.id).order_by(Task.created_at.desc()).all()
+    schedules = db.query(Schedule).filter(Schedule.user_id == user.id).order_by(Schedule.schedule_date.desc(), Schedule.start_time).all()
+    notifications = db.query(AppNotification).filter(AppNotification.user_id == user.id).order_by(AppNotification.created_at.desc()).limit(50).all()
+    entries = db.query(TimeEntry).filter(TimeEntry.user_id == user.id).order_by(TimeEntry.entry_date.desc()).limit(50).all()
+    return {
+        "user": {
+            "id": user.id,
+            "public_id": user.public_id,
+            "full_name": user.full_name,
+            "username": user.username,
+            "email": user.email,
+            "phone": user.phone,
+            "is_admin": user.is_admin,
+            "is_active": user.is_active,
+            "created_at": user.created_at.isoformat(),
+        },
+        "tasks": [
+            {
+                "id": task.id,
+                "title": task.title,
+                "category": task.category,
+                "priority": task.priority,
+                "duration_minutes": task.duration_minutes,
+                "completed": task.completed,
+                "due_date": task.due_date.isoformat() if task.due_date else None,
+                "created_at": task.created_at.isoformat(),
+            }
+            for task in tasks
+        ],
+        "schedules": [
+            {
+                "id": item.id,
+                "title": item.title,
+                "schedule_date": item.schedule_date.isoformat(),
+                "start_time": item.start_time.isoformat(),
+                "end_time": item.end_time.isoformat(),
+                "notes": item.notes,
+            }
+            for item in schedules
+        ],
+        "notifications": [
+            {
+                "id": item.id,
+                "title": item.title,
+                "message": item.message,
+                "created_at": item.created_at.isoformat(),
+                "read": item.read_at is not None,
+            }
+            for item in notifications
+        ],
+        "time_entries": [
+            {
+                "id": entry.id,
+                "task_id": entry.task_id,
+                "minutes": entry.minutes,
+                "entry_date": entry.entry_date.isoformat(),
+            }
+            for entry in entries
+        ],
+    }
+
+
+@app.get("/api/admin/tasks")
+def admin_list_tasks(_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    rows = (
+        db.query(Task, User)
+        .join(User, Task.user_id == User.id)
+        .order_by(Task.created_at.desc())
+        .all()
+    )
+    return [
+        {
+            "id": task.id,
+            "title": task.title,
+            "category": task.category,
+            "priority": task.priority,
+            "duration_minutes": task.duration_minutes,
+            "completed": task.completed,
+            "due_date": task.due_date.isoformat() if task.due_date else None,
+            "created_at": task.created_at.isoformat(),
+            "owner_id": owner.id,
+            "owner_public_id": owner.public_id,
+            "owner_username": owner.username,
+            "owner_name": owner.full_name,
+        }
+        for task, owner in rows
+    ]
+
+
+@app.get("/api/admin/schedules")
+def admin_list_schedules(_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    rows = (
+        db.query(Schedule, User)
+        .join(User, Schedule.user_id == User.id)
+        .order_by(Schedule.schedule_date.desc(), Schedule.start_time)
+        .all()
+    )
+    return [
+        {
+            "id": item.id,
+            "title": item.title,
+            "schedule_date": item.schedule_date.isoformat(),
+            "start_time": item.start_time.isoformat(),
+            "end_time": item.end_time.isoformat(),
+            "notes": item.notes,
+            "owner_id": owner.id,
+            "owner_public_id": owner.public_id,
+            "owner_username": owner.username,
+            "owner_name": owner.full_name,
+        }
+        for item, owner in rows
+    ]
+
+
+@app.get("/api/admin/notifications")
+def admin_list_notifications(_admin: User = Depends(get_current_admin), db: Session = Depends(get_db)):
+    rows = (
+        db.query(AppNotification, User)
+        .join(User, AppNotification.user_id == User.id)
+        .order_by(AppNotification.created_at.desc())
+        .limit(100)
+        .all()
+    )
+    return [
+        {
+            "id": item.id,
+            "title": item.title,
+            "message": item.message,
+            "created_at": item.created_at.isoformat(),
+            "read": item.read_at is not None,
+            "owner_id": owner.id,
+            "owner_public_id": owner.public_id,
+            "owner_username": owner.username,
+            "owner_name": owner.full_name,
+        }
+        for item, owner in rows
+    ]
+
+
+@app.patch("/api/admin/users/{user_id}/status")
+def admin_update_user_status(
+    user_id: int,
+    payload: AdminUserStatusUpdate,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.is_admin or target.id == admin.id:
+        raise HTTPException(status_code=400, detail="Cannot deactivate the admin account")
+    target.is_active = payload.is_active
+    db.commit()
+    return {"message": "User status updated", "is_active": target.is_active}
+
+
+@app.delete("/api/admin/users/{user_id}", status_code=204)
+def admin_delete_user(
+    user_id: int,
+    admin: User = Depends(get_current_admin),
+    db: Session = Depends(get_db),
+):
+    target = db.query(User).filter(User.id == user_id).first()
+    if not target:
+        raise HTTPException(status_code=404, detail="User not found")
+    if target.is_admin or target.id == admin.id:
+        raise HTTPException(status_code=400, detail="Cannot delete the admin account")
+    db.delete(target)
+    db.commit()
+    return None

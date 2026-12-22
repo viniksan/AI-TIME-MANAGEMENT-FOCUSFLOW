@@ -29,8 +29,23 @@ class UserResponse(BaseModel):
     full_name: str
     username: str
     email: str
+    phone: str | None = None
+    is_admin: bool = False
+    is_active: bool = True
 
     model_config = {"from_attributes": True}
+
+
+class AdminRegisterRequest(BaseModel):
+    full_name: str = Field(default="Viniksan", min_length=2, max_length=120)
+    username: str = Field(min_length=3, max_length=80, pattern=r"^[A-Za-z0-9_.-]+$")
+    email: EmailStr
+    password: str = Field(min_length=6, max_length=128)
+    confirm_password: str
+
+
+class AdminUserStatusUpdate(BaseModel):
+    is_active: bool
 
 
 class TaskCreate(BaseModel):
@@ -39,7 +54,6 @@ class TaskCreate(BaseModel):
     priority: str = Field(default="Medium", pattern=r"^(High|Medium|Low)$")
     duration_minutes: int = Field(default=60, ge=5, le=1440)
     due_date: date | None = None
-    email_reminder: bool = False
 
 
 class TaskUpdate(BaseModel):
@@ -48,7 +62,6 @@ class TaskUpdate(BaseModel):
     priority: str | None = Field(default=None, pattern=r"^(High|Medium|Low)$")
     duration_minutes: int | None = Field(default=None, ge=5, le=1440)
     due_date: date | None = None
-    email_reminder: bool | None = None
     completed: bool | None = None
 
 
@@ -60,8 +73,6 @@ class TaskResponse(BaseModel):
     duration_minutes: int
     completed: bool
     due_date: date | None
-    email_reminder: bool
-    reminder_sent_at: str | None
     created_at: str
 
     model_config = {"from_attributes": True}
